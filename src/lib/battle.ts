@@ -83,6 +83,9 @@ export const FINISHERS = [
   { id: "released", label: "RELEASED!!", emoji: "✨" },
   { id: "cooked", label: "COOKED!!", emoji: "🏆" },
   { id: "vibe-cleared", label: "VIBE CLEARED!!", emoji: "⚡" },
+  { id: "muted", label: "MUTED!!", emoji: "🔇" },
+  { id: "boundary-set", label: "BOUNDARY SET!!", emoji: "🛑" },
+  { id: "not-my-circus", label: "NOT MY CIRCUS!!", emoji: "🎪" },
 ] as const;
 
 export const FALLBACK_REACTIONS = [

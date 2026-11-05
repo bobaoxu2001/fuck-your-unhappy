@@ -1,7 +1,8 @@
 /**
  * Founder-only PMF report endpoint.
  *
- * GET /api/analytics/report?key=ANALYTICS_REPORT_KEY&days=14
+ * GET /api/analytics/report?days=14
+ * Authorization: Bearer ANALYTICS_REPORT_KEY
  *
  * Returns the minimum measurement view (daily funnel, retention, north star,
  * acquisition/boss-source/generation-mode breakdowns) as JSON computed
@@ -20,11 +21,17 @@ export const dynamic = "force-dynamic";
 const NO_STORE_HEADERS = { "Cache-Control": "no-store, max-age=0" };
 const MAX_DAYS = 60;
 
-function safeKeyMatches(provided: string, expected: string): boolean {
+export function safeKeyMatches(provided: string, expected: string): boolean {
   if (!provided || !expected) return false;
   const a = createHash("sha256").update(provided).digest();
   const b = createHash("sha256").update(expected).digest();
   return a.length === b.length && timingSafeEqual(a, b);
+}
+
+export function readBearerToken(header: string | null): string {
+  if (!header) return "";
+  const match = /^Bearer[ \t]+([^\s,]+)$/i.exec(header.trim());
+  return match?.[1] ?? "";
 }
 
 export async function GET(req: NextRequest) {
@@ -36,7 +43,9 @@ export async function GET(req: NextRequest) {
     );
   }
   const url = new URL(req.url);
-  const provided = url.searchParams.get("key") ?? "";
+  // Secrets are intentionally never accepted from the query string: URLs can
+  // leak through history, access logs, referrers, screenshots, and analytics.
+  const provided = readBearerToken(req.headers.get("authorization"));
   if (!safeKeyMatches(provided, reportKey)) {
     return NextResponse.json({ error: "Not found." }, { status: 404, headers: NO_STORE_HEADERS });
   }

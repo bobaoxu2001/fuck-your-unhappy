@@ -38,6 +38,7 @@ export type RemoteEventSpec =
   | { event: "start"; entryType: EntryType }
   | { event: "boss_revealed"; bossSource: BossSource; generationMode?: GenerationMode }
   | { event: "arena_started"; bossSource: BossSource; generationMode?: GenerationMode }
+  | { event: "first_attack"; bossSource: BossSource; generationMode?: GenerationMode }
   | {
       event: "arena_completed";
       bossSource: BossSource;
@@ -45,7 +46,10 @@ export type RemoteEventSpec =
       result: ArenaResult;
       durationBucket: DurationBucket;
     }
-  | { event: "share"; channel: ShareChannel };
+  | { event: "challenge_landed" }
+  | { event: "challenge_started" }
+  | { event: "challenge_completed"; result: ArenaResult; durationBucket: DurationBucket }
+  | { event: "share" | "share_attempt" | "share_success"; channel: ShareChannel };
 
 export interface TrackDeps {
   local?: Storage | null;
@@ -54,6 +58,8 @@ export interface TrackDeps {
   search?: string;
   endpoint?: string;
 }
+
+const pendingBySession = new WeakMap<Storage, Set<string>>();
 
 export function isRemoteAnalyticsEnabled(): boolean {
   return process.env.NEXT_PUBLIC_ANALYTICS_ENABLED === "true";
@@ -190,22 +196,24 @@ function setSessionFlag(storage: Storage | null, key: string): void {
   }
 }
 
-/** Never rejects: any network/provider failure is swallowed. */
+/** Never rejects: 202 is the ingestion route's persisted-batch acknowledgement. */
 export async function flushAnalyticsEvent(
   payload: WireAnalyticsEvent,
   fetchImpl: typeof fetch = fetch,
   endpoint: string = ENDPOINT,
-): Promise<void> {
+): Promise<boolean> {
   try {
-    await fetchImpl(endpoint, {
+    const response = await fetchImpl(endpoint, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ events: [payload] }),
       keepalive: true,
       cache: "no-store",
     });
+    return response.status === 202;
   } catch {
     // Analytics must fail open — the game always works without it.
+    return false;
   }
 }
 
@@ -220,6 +228,7 @@ function propsFromSpec(spec: RemoteEventSpec): Record<string, string> | undefine
         ? { boss_source: spec.bossSource, generation_mode: spec.generationMode }
         : { boss_source: spec.bossSource };
     case "arena_started":
+    case "first_attack":
       return spec.generationMode
         ? { boss_source: spec.bossSource, generation_mode: spec.generationMode }
         : { boss_source: spec.bossSource };
@@ -230,9 +239,36 @@ function propsFromSpec(spec: RemoteEventSpec): Record<string, string> | undefine
         result: spec.result,
         duration_bucket: spec.durationBucket,
       };
+    case "challenge_landed":
+    case "challenge_started":
+      return undefined;
+    case "challenge_completed":
+      return { result: spec.result, duration_bucket: spec.durationBucket };
     case "share":
+    case "share_attempt":
+    case "share_success":
       return { channel: spec.channel };
   }
+}
+
+function dedupeFlag(event: RemoteEventName): string | null {
+  if (event === "visit") return VISIT_FLAG;
+  if (event === "start") return START_FLAG;
+  return null;
+}
+
+function beginPending(storage: Storage, key: string): boolean {
+  const pending = pendingBySession.get(storage) ?? new Set<string>();
+  if (pending.has(key)) return false;
+  pending.add(key);
+  pendingBySession.set(storage, pending);
+  return true;
+}
+
+function endPending(storage: Storage, key: string): void {
+  const pending = pendingBySession.get(storage);
+  pending?.delete(key);
+  if (pending?.size === 0) pendingBySession.delete(storage);
 }
 
 /**
@@ -240,18 +276,21 @@ function propsFromSpec(spec: RemoteEventSpec): Record<string, string> | undefine
  * everything else is validated against the strict schema and silently
  * dropped when invalid. Never throws.
  */
-export function trackRemoteEvent(spec: RemoteEventSpec, deps: TrackDeps = {}): void {
-  if (!isRemoteAnalyticsEnabled()) return;
+export async function trackRemoteEvent(spec: RemoteEventSpec, deps: TrackDeps = {}): Promise<boolean> {
+  if (!isRemoteAnalyticsEnabled()) return false;
+  let session: Storage | null = null;
+  let flag: string | null = null;
   try {
     const local = deps.local !== undefined ? deps.local : browserStorage("local");
-    const session = deps.session !== undefined ? deps.session : browserStorage("session");
-    if (!local || !session) return;
-    if (spec.event === "visit" && hasSessionFlag(session, VISIT_FLAG)) return;
-    if (spec.event === "start" && hasSessionFlag(session, START_FLAG)) return;
+    session = deps.session !== undefined ? deps.session : browserStorage("session");
+    if (!local || !session) return false;
+    flag = dedupeFlag(spec.event);
+    if (flag && hasSessionFlag(session, flag)) return true;
+    if (flag && !beginPending(session, flag)) return false;
 
     const installId = getInstallId(local);
     const sessionId = getSessionId(session);
-    if (!installId || !sessionId) return;
+    if (!installId || !sessionId) return false;
 
     const search = deps.search ?? (typeof window !== "undefined" ? window.location.search : "");
     const acq = captureAcquisitionFromUrl(search, local);
@@ -263,13 +302,16 @@ export function trackRemoteEvent(spec: RemoteEventSpec, deps: TrackDeps = {}): v
       acq,
     };
     const payload = buildAnalyticsEvent(args);
-    if (!payload) return;
+    if (!payload) return false;
 
-    if (spec.event === "visit") setSessionFlag(session, VISIT_FLAG);
-    if (spec.event === "start") setSessionFlag(session, START_FLAG);
-    void flushAnalyticsEvent(payload, deps.fetchImpl ?? fetch, deps.endpoint ?? ENDPOINT);
+    const accepted = await flushAnalyticsEvent(payload, deps.fetchImpl ?? fetch, deps.endpoint ?? ENDPOINT);
+    if (accepted && flag) setSessionFlag(session, flag);
+    return accepted;
   } catch {
     // Never break gameplay.
+    return false;
+  } finally {
+    if (session && flag) endPending(session, flag);
   }
 }
 
@@ -282,6 +324,7 @@ export function resetRemoteIdentity(
   local: Storage | null = browserStorage("local"),
   session: Storage | null = browserStorage("session"),
 ): void {
+  if (session) pendingBySession.delete(session);
   for (const storage of [local, session]) {
     if (!storage) continue;
     try {

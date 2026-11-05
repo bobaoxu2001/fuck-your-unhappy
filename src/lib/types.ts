@@ -24,6 +24,10 @@ export interface MonsterData {
 
 export type ReleaseOutcome = "defeated" | "released" | "named";
 
+export type ArenaMode = "calm" | "arcade";
+
+export type MasteryGrade = "guided" | "c" | "b" | "a" | "s";
+
 export interface ReleaseSummaryData {
   outcome: ReleaseOutcome;
   monsterName: string;
@@ -47,6 +51,11 @@ export interface ReleaseSummaryData {
   victoryMessage: string;
   bestHit: string;
   finalRoast: string;
+  arenaMode: ArenaMode;
+  correctCounterCount: number;
+  accuracyPercent: number;
+  uniqueAttackCount: number;
+  masteryGrade: MasteryGrade;
 }
 
 export type Screen = "input" | "reveal" | "arena" | "summary";

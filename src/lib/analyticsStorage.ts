@@ -1,21 +1,12 @@
 /**
- * Anonymous analytics storage layout on the project's own Upstash Redis
- * (same store the optional AI rate-limit gate already uses, different
- * "fyua:" key prefix).
+ * Anonymous analytics storage on the project's own Upstash Redis.
  *
- * Keys:
- * - fyua:d:<yyyymmdd>:<event>                    daily event counters
- *   (plus :<boss_source> | :<generation_mode> | :<result> | :<channel>
- *    sub-counters for bounded product-state dimensions)
- * - fyua:firstseen                               hash: installId -> first UTC day
- * - fyua:src                                     hash: installId -> "source|medium|campaign" (last seen)
- * - fyua:sources                                 set: every utm_source ever seen
- * - fyua:comp:<yyyymmdd>                         set: installs completing that day
- * - fyua:compsrc:<yyyymmdd>:<utm_source>         set: installs completing that day per source
- * - fyua:cs:<yyyymmdd>                           zset: sessionId -> completions that day
- *
- * Daily keys self-expire after 95 days. Nothing here stores content — only
- * allowlisted enum values, random IDs, and UTC day keys.
+ * Privacy and scale boundaries:
+ * - event counters and distinct install/session sets are partitioned by UTC day;
+ * - first-visit / first-completion markers and source attribution use one
+ *   random-install key each, never one unbounded global hash;
+ * - every key expires after 95 days;
+ * - only schema-validated enums, random UUIDs, and day keys reach this layer.
  */
 import { getUtcDateKey } from "./dailyBoss";
 import { WireAnalyticsEvent } from "./analyticsSchema";
@@ -25,30 +16,76 @@ export const ANALYTICS_RETENTION_SECONDS = 95 * 86_400;
 export const SOURCE_UNKNOWN = "none";
 
 export function dailyCounterKey(day: string, event: string): string {
-  return ANALYTICS_KEY_PREFIX + "d:" + day + ":" + event;
+  return `${ANALYTICS_KEY_PREFIX}d:${day}:${event}`;
+}
+
+export function dailyInstallKey(day: string, event: string): string {
+  return `${ANALYTICS_KEY_PREFIX}ui:${day}:${event}`;
+}
+
+export function dailySessionKey(day: string, event: string): string {
+  return `${ANALYTICS_KEY_PREFIX}us:${day}:${event}`;
 }
 
 export function compKey(day: string): string {
-  return ANALYTICS_KEY_PREFIX + "comp:" + day;
+  return `${ANALYTICS_KEY_PREFIX}comp:${day}`;
 }
 
 export function compSrcKey(day: string, source: string): string {
-  return ANALYTICS_KEY_PREFIX + "compsrc:" + day + ":" + source;
+  return `${ANALYTICS_KEY_PREFIX}compsrc:${day}:${source}`;
 }
 
 export function secondFightKey(day: string): string {
-  return ANALYTICS_KEY_PREFIX + "cs:" + day;
+  return `${ANALYTICS_KEY_PREFIX}cs:${day}`;
 }
 
-export const FIRST_SEEN_KEY = ANALYTICS_KEY_PREFIX + "firstseen";
-export const FIRST_SOURCE_KEY = ANALYTICS_KEY_PREFIX + "src";
-export const SOURCES_KEY = ANALYTICS_KEY_PREFIX + "sources";
+export function firstVisitMarkerKey(installId: string): string {
+  return `${ANALYTICS_KEY_PREFIX}fv:${installId}`;
+}
+
+export function firstVisitCohortKey(day: string): string {
+  return `${ANALYTICS_KEY_PREFIX}fvc:${day}`;
+}
+
+export function firstCompletionMarkerKey(installId: string): string {
+  return `${ANALYTICS_KEY_PREFIX}fc:${installId}`;
+}
+
+export function firstCompletionCohortKey(day: string): string {
+  return `${ANALYTICS_KEY_PREFIX}fcc:${day}`;
+}
+
+export function firstCompletionSrcKey(day: string, source: string): string {
+  return `${ANALYTICS_KEY_PREFIX}fccsrc:${day}:${source}`;
+}
+
+export function installSourceKey(installId: string): string {
+  return `${ANALYTICS_KEY_PREFIX}src:${installId}`;
+}
+
+export function sourceIndexKey(day: string): string {
+  return `${ANALYTICS_KEY_PREFIX}sources:${day}`;
+}
 
 export type RedisCommand = ReadonlyArray<string | number>;
 
+interface FirstVisitWrite {
+  event: WireAnalyticsEvent;
+  day: string;
+  markerResultIndex: number;
+}
+
+export interface CompletionWrite {
+  event: WireAnalyticsEvent;
+  day: string;
+  sourceResultIndex: number;
+  markerResultIndex: number;
+}
+
 export interface WritePlan {
   commands: RedisCommand[];
-  completions: Array<{ event: WireAnalyticsEvent; hgetIndex: number; day: string }>;
+  firstVisits: FirstVisitWrite[];
+  completions: CompletionWrite[];
 }
 
 export function eventSourceValue(event: WireAnalyticsEvent): string {
@@ -56,7 +93,7 @@ export function eventSourceValue(event: WireAnalyticsEvent): string {
   return [event.us, event.um ?? "", event.uc ?? ""].join("|");
 }
 
-/** First source part of a stored fyua:src value, or the event's own utm. */
+/** First source part of the per-install source key, or the event's own UTM. */
 export function resolveCompletionSource(storedSource: unknown, event: WireAnalyticsEvent): string {
   if (typeof storedSource === "string" && storedSource.length > 0) {
     const source = storedSource.split("|")[0];
@@ -65,60 +102,128 @@ export function resolveCompletionSource(storedSource: unknown, event: WireAnalyt
   return event.us ?? SOURCE_UNKNOWN;
 }
 
-/**
- * Pure builder for the stage-1 write pipeline of one batch. The route runs
- * it, then adds per-completion compsrc SADDs in stage 2 once the stored
- * source is known from the HGET results.
- */
+function pushExpiringSetMember(commands: RedisCommand[], key: string, member: string): void {
+  commands.push(["SADD", key, member]);
+  commands.push(["EXPIRE", key, ANALYTICS_RETENTION_SECONDS]);
+}
+
+function pushExpiringCounter(commands: RedisCommand[], key: string): void {
+  commands.push(["INCR", key]);
+  commands.push(["EXPIRE", key, ANALYTICS_RETENTION_SECONDS]);
+}
+
+function pushDistinctEvent(
+  commands: RedisCommand[],
+  day: string,
+  eventKey: string,
+  event: WireAnalyticsEvent,
+): void {
+  pushExpiringSetMember(commands, dailyInstallKey(day, eventKey), event.i);
+  pushExpiringSetMember(commands, dailySessionKey(day, eventKey), event.s);
+}
+
+const DIMENSION_KEYS = [
+  "entry_type",
+  "boss_source",
+  "generation_mode",
+  "result",
+  "duration_bucket",
+  "channel",
+] as const;
+
+/** Pure builder for the first write pipeline of one validated batch. */
 export function buildWritePipeline(
   events: readonly WireAnalyticsEvent[],
   now: Date | string = new Date(),
 ): WritePlan {
   const day = getUtcDateKey(now);
   const commands: RedisCommand[] = [];
-  const completions: WritePlan["completions"] = [];
+  const firstVisits: FirstVisitWrite[] = [];
+  const completions: CompletionWrite[] = [];
 
   for (const event of events) {
-    const base = dailyCounterKey(day, event.e);
-    commands.push(["INCR", base]);
-    commands.push(["EXPIRE", base, ANALYTICS_RETENTION_SECONDS]);
-    commands.push(["HSETNX", FIRST_SEEN_KEY, event.i, day]);
+    if (event.us) {
+      commands.push([
+        "SET",
+        installSourceKey(event.i),
+        eventSourceValue(event),
+        "NX",
+        "EX",
+        ANALYTICS_RETENTION_SECONDS,
+      ]);
+      pushExpiringSetMember(commands, sourceIndexKey(day), event.us);
+    }
+
+    pushExpiringCounter(commands, dailyCounterKey(day, event.e));
+    pushDistinctEvent(commands, day, event.e, event);
 
     const props = event.p ?? {};
-    if (props.boss_source) {
-      commands.push(["INCR", base + ":" + props.boss_source]);
-      commands.push(["EXPIRE", base + ":" + props.boss_source, ANALYTICS_RETENTION_SECONDS]);
+    for (const dimension of DIMENSION_KEYS) {
+      const value = props[dimension];
+      if (!value) continue;
+      const dimensionKey = `${event.e}:${value}`;
+      pushExpiringCounter(commands, dailyCounterKey(day, dimensionKey));
+      pushDistinctEvent(commands, day, dimensionKey, event);
     }
-    if (props.generation_mode) {
-      commands.push(["INCR", base + ":" + props.generation_mode]);
-      commands.push(["EXPIRE", base + ":" + props.generation_mode, ANALYTICS_RETENTION_SECONDS]);
+
+    if (event.e === "visit") {
+      const markerResultIndex = commands.length;
+      commands.push([
+        "SET",
+        firstVisitMarkerKey(event.i),
+        day,
+        "NX",
+        "EX",
+        ANALYTICS_RETENTION_SECONDS,
+      ]);
+      firstVisits.push({ event, day, markerResultIndex });
     }
-    if (event.e === "share" && props.channel) {
-      commands.push(["INCR", base + ":" + props.channel]);
-      commands.push(["EXPIRE", base + ":" + props.channel, ANALYTICS_RETENTION_SECONDS]);
-    }
+
     if (event.e === "arena_completed") {
-      if (props.result) {
-        commands.push(["INCR", base + ":" + props.result]);
-        commands.push(["EXPIRE", base + ":" + props.result, ANALYTICS_RETENTION_SECONDS]);
-      }
-      commands.push(["SADD", compKey(day), event.i]);
-      commands.push(["EXPIRE", compKey(day), ANALYTICS_RETENTION_SECONDS]);
+      pushExpiringSetMember(commands, compKey(day), event.i);
       commands.push(["ZINCRBY", secondFightKey(day), 1, event.s]);
       commands.push(["EXPIRE", secondFightKey(day), ANALYTICS_RETENTION_SECONDS]);
-      // First/last source attribution: read the stored source, then refresh
-      // it when this event itself carries utm parameters.
-      commands.push(["HGET", FIRST_SOURCE_KEY, event.i]);
-      if (event.us) {
-        commands.push(["HSET", FIRST_SOURCE_KEY, event.i, eventSourceValue(event)]);
-      }
-      completions.push({ event, hgetIndex: commands.length - (event.us ? 2 : 1), day });
-    }
-    if (event.us) {
-      commands.push(["SADD", SOURCES_KEY, event.us]);
+
+      const sourceResultIndex = commands.length;
+      commands.push(["GET", installSourceKey(event.i)]);
+      const markerResultIndex = commands.length;
+      commands.push([
+        "SET",
+        firstCompletionMarkerKey(event.i),
+        day,
+        "NX",
+        "EX",
+        ANALYTICS_RETENTION_SECONDS,
+      ]);
+      completions.push({ event, day, sourceResultIndex, markerResultIndex });
     }
   }
-  return { commands, completions };
+  return { commands, firstVisits, completions };
+}
+
+function markerWasCreated(result: unknown): boolean {
+  return result === "OK" || result === 1;
+}
+
+/** Builds bounded stage-two cohort/source writes from stage-one results. */
+export function buildDeferredWritePipeline(plan: WritePlan, results: readonly unknown[]): RedisCommand[] {
+  const commands: RedisCommand[] = [];
+  for (const firstVisit of plan.firstVisits) {
+    if (!markerWasCreated(results[firstVisit.markerResultIndex])) continue;
+    pushExpiringSetMember(commands, firstVisitCohortKey(firstVisit.day), firstVisit.event.i);
+  }
+  for (const completion of plan.completions) {
+    const source = resolveCompletionSource(
+      results[completion.sourceResultIndex],
+      completion.event,
+    );
+    pushExpiringSetMember(commands, compSrcKey(completion.day, source), completion.event.i);
+    pushExpiringSetMember(commands, sourceIndexKey(completion.day), source);
+    if (!markerWasCreated(results[completion.markerResultIndex])) continue;
+    pushExpiringSetMember(commands, firstCompletionCohortKey(completion.day), completion.event.i);
+    pushExpiringSetMember(commands, firstCompletionSrcKey(completion.day, source), completion.event.i);
+  }
+  return commands;
 }
 
 export interface StoreReader {

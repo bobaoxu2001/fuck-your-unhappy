@@ -1,5 +1,5 @@
 import { HP_MAX } from "./battle";
-import { MonsterData, ReleaseOutcome, ReleaseSummaryData } from "./types";
+import { ArenaMode, MasteryGrade, MonsterData, ReleaseOutcome, ReleaseSummaryData } from "./types";
 
 const DEFEAT_HEADLINES = [
   "BOSS CLEARED",
@@ -35,6 +35,19 @@ function outcomeFor(hitCount: number, remainingHP: number): ReleaseOutcome {
   return "named";
 }
 
+function masteryGradeFor(
+  mode: ArenaMode,
+  outcome: ReleaseOutcome,
+  accuracyPercent: number,
+  uniqueAttackCount: number,
+): MasteryGrade {
+  if (mode === "calm") return "guided";
+  if (outcome === "defeated" && accuracyPercent >= 90 && uniqueAttackCount >= 3) return "s";
+  if (accuracyPercent >= 80) return "a";
+  if (accuracyPercent >= 60) return "b";
+  return "c";
+}
+
 export function buildSummary(
   monster: MonsterData,
   hitCount: number,
@@ -44,6 +57,9 @@ export function buildSummary(
   rageActivations = 0,
   remainingHP = HP_MAX,
   elapsedSeconds = 0,
+  arenaMode: ArenaMode = "arcade",
+  correctCounterCount = 0,
+  uniqueAttackCount = 0,
 ): ReleaseSummaryData {
   const outcome = outcomeFor(hitCount, remainingHP);
   const arenaProgress = Math.max(
@@ -53,6 +69,9 @@ export function buildSummary(
   const bestHit = maxSingleHit > 0
     ? `${maxSingleHit}-point ego bonk`
     : "Naming the pattern";
+  const accuracyPercent = hitCount > 0
+    ? Math.max(0, Math.min(100, Math.round((correctCounterCount / hitCount) * 100)))
+    : 0;
 
   const headline = outcome === "defeated"
     ? pickRandom(DEFEAT_HEADLINES)
@@ -93,5 +112,10 @@ export function buildSummary(
     victoryMessage: monster.victoryMessage,
     bestHit,
     finalRoast: monster.finalRoast,
+    arenaMode,
+    correctCounterCount: Math.max(0, Math.min(hitCount, Math.round(correctCounterCount))),
+    accuracyPercent,
+    uniqueAttackCount: Math.max(0, Math.min(3, Math.round(uniqueAttackCount))),
+    masteryGrade: masteryGradeFor(arenaMode, outcome, accuracyPercent, uniqueAttackCount),
   };
 }

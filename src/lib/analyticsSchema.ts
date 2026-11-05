@@ -3,7 +3,7 @@
  * anonymous event Unhappy Buster sends to its own /api/analytics endpoint.
  *
  * Privacy boundary (hard rules):
- * - Only the six allowlisted event names below are accepted.
+ * - Only the allowlisted event names below are accepted.
  * - Event properties may ONLY be enum values from the lists below.
  *   Raw/redacted vent text, prompts, names, share text, AI output, and any
  *   other free-form content are structurally impossible to send: the
@@ -19,8 +19,15 @@ export const REMOTE_EVENT_NAMES = [
   "start",
   "boss_revealed",
   "arena_started",
+  "first_attack",
   "arena_completed",
+  "challenge_landed",
+  "challenge_started",
+  "challenge_completed",
+  /** Legacy share-attempt event kept so older deployed clients remain valid. */
   "share",
+  "share_attempt",
+  "share_success",
 ] as const;
 export type RemoteEventName = (typeof REMOTE_EVENT_NAMES)[number];
 
@@ -97,6 +104,11 @@ const PROP_SPECS: Record<RemoteEventName, PropSpec> = {
     required: ["boss_source"],
     enums: { boss_source: BOSS_SOURCES, generation_mode: GENERATION_MODES },
   },
+  first_attack: {
+    allowed: ["boss_source", "generation_mode"],
+    required: ["boss_source"],
+    enums: { boss_source: BOSS_SOURCES, generation_mode: GENERATION_MODES },
+  },
   arena_completed: {
     allowed: ["boss_source", "generation_mode", "result", "duration_bucket"],
     required: ["boss_source", "result", "duration_bucket"],
@@ -107,7 +119,24 @@ const PROP_SPECS: Record<RemoteEventName, PropSpec> = {
       duration_bucket: DURATION_BUCKETS,
     },
   },
+  challenge_landed: { allowed: [], required: [], enums: {} },
+  challenge_started: { allowed: [], required: [], enums: {} },
+  challenge_completed: {
+    allowed: ["result", "duration_bucket"],
+    required: ["result", "duration_bucket"],
+    enums: { result: ARENA_RESULTS, duration_bucket: DURATION_BUCKETS },
+  },
   share: {
+    allowed: ["channel"],
+    required: ["channel"],
+    enums: { channel: SHARE_CHANNELS },
+  },
+  share_attempt: {
+    allowed: ["channel"],
+    required: ["channel"],
+    enums: { channel: SHARE_CHANNELS },
+  },
+  share_success: {
     allowed: ["channel"],
     required: ["channel"],
     enums: { channel: SHARE_CHANNELS },

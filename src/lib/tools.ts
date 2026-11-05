@@ -54,6 +54,33 @@ export const TOOLS: readonly ToolConfig[] = [
     comboTexts: ["RAGE TYPING!", "KEYBOARD WARRIOR!", "MECHANICAL MAYHEM!"],
     color: "#06B6D4",
   },
+  {
+    id: "big-red-button",
+    label: "Big Red Button",
+    emoji: "🚨",
+    feeling: "dramatic emergency-stop energy",
+    hitTexts: ["MEETING CANCELLED!", "NOPE BUTTON!", "HARD STOP!", "BOUNDARY ALARM!"],
+    comboTexts: ["EMERGENCY RESET!", "BUTTON MASH BOUNDARY!"],
+    color: "#DC2626",
+  },
+  {
+    id: "out-of-office",
+    label: "Out-of-office Stamp",
+    emoji: "🛂",
+    feeling: "officially unavailable",
+    hitTexts: ["OUT OF OFFICE!", "RETURN TO SENDER!", "REQUEST DENIED!", "AUTO-REPLY BONK!"],
+    comboTexts: ["VACATION MODE!", "BOUNDARY APPROVED!"],
+    color: "#0F766E",
+  },
+  {
+    id: "tiny-gavel",
+    label: "Tiny Gavel",
+    emoji: "🔨",
+    feeling: "small court, final ruling",
+    hitTexts: ["OVERRULED!", "CASE CLOSED!", "OBJECTION BONK!", "VIBE DISMISSED!"],
+    comboTexts: ["FINAL RULING!", "COURT OF CALM!"],
+    color: "#B45309",
+  },
 ] as const;
 
 export function getTool(id: string): ToolConfig {

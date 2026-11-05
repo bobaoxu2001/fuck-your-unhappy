@@ -5,9 +5,10 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 import { motion } from "framer-motion";
 import { LocalProgress } from "@/lib/localProgress";
-import { DailyBoss } from "@/lib/dailyBoss";
+import { DailyBoss, getDailyBossById } from "@/lib/dailyBoss";
 import { CollectionSnapshot } from "@/lib/localCollection";
 import { LocalAnalyticsSnapshot } from "@/lib/localAnalytics";
+import { ProgressionState, getResetRankProgress } from "@/lib/progression";
 import DailyBossCard from "@/components/DailyBossCard";
 import ProgressHub from "@/components/ProgressHub";
 import {
@@ -19,12 +20,14 @@ import {
 
 interface VentInputProps {
   onSubmit: (text: string) => void;
-  onQuickSubmit?: (text: string) => void;
+  onPlayScenario: (boss: DailyBoss) => void;
   loading?: boolean;
   error?: string;
   progress?: LocalProgress | null;
+  progression: ProgressionState;
   dailyBoss: DailyBoss;
   challengeBoss?: DailyBoss | null;
+  challengeBenchmarkSeconds?: number | null;
   collection: CollectionSnapshot;
   analytics: LocalAnalyticsSnapshot;
   onPlayPublicBoss: (boss: DailyBoss) => void;
@@ -40,11 +43,11 @@ const LOADING_LINES = [
   "Opening the cartoon portal…",
 ];
 
-const EXAMPLE_PROMPTS = [
-  { label: "Meeting overload", prompt: "That meeting that should have been an email", icon: "💼" },
-  { label: "Deadline panic", prompt: "Deadline panic and too many unfinished tasks", icon: "⏰" },
-  { label: "Group chat drama", prompt: "Group chat drama that is taking up too much space", icon: "💬" },
-  { label: "Random boss", prompt: "A completely random annoying everyday bad vibe", icon: "🎲" },
+const QUICK_SCENARIOS = [
+  { label: "Meeting overload", bossId: "monday-meeting-moth", icon: "💼" },
+  { label: "Deadline panic", bossId: "deadline-doug", icon: "⏰" },
+  { label: "Group chat drama", bossId: "group-chat-gargoyle", icon: "💬" },
+  { label: "Laundry limbo", bossId: "laundry-chair-lich", icon: "🧺" },
 ];
 
 const SAFETY_COPY: Record<SafetyReason, {
@@ -76,12 +79,14 @@ const SAFETY_COPY: Record<SafetyReason, {
 
 export default function VentInput({
   onSubmit,
-  onQuickSubmit,
+  onPlayScenario,
   loading,
   error,
   progress,
+  progression,
   dailyBoss,
   challengeBoss,
+  challengeBenchmarkSeconds,
   collection,
   analytics,
   onPlayPublicBoss,
@@ -101,6 +106,7 @@ export default function VentInput({
     ? SAFETY_COPY[inputAnalysis.safetyReason]
     : null;
   const showCustom = customOpen || Boolean(error) || Boolean(safetyCopy) || inputStarted;
+  const rank = getResetRankProgress(progression.totalXp);
 
   useEffect(() => {
     if (!loading) return;
@@ -122,11 +128,10 @@ export default function VentInput({
     }
   };
 
-  const chooseExample = (example: string) => {
+  const chooseScenario = (bossId: string) => {
     if (loading) return;
-    setText(example);
-    setTouched(false);
-    (onQuickSubmit ?? onSubmit)(example);
+    const boss = getDailyBossById(bossId);
+    if (boss) onPlayScenario(boss);
   };
 
   return (
@@ -141,13 +146,11 @@ export default function VentInput({
       >
         <div className="flex items-center justify-between gap-3">
           <div className="ink-stamp bg-brand-ink text-brand-yellow">
-            30-second arcade
+            Calm or arcade
           </div>
-          {progress && progress.totalReleases > 0 && (
-            <div className="rounded-full bg-brand-yellow px-2.5 py-1 text-[10px] font-black uppercase tracking-wide text-brand-ink">
-              {progress.totalReleases} released · {progress.streakDays}d streak
-            </div>
-          )}
+          <div className="rounded-full bg-brand-yellow px-2.5 py-1 text-[11px] font-black uppercase tracking-wide text-brand-ink">
+            Lv.{rank.level} · {progress?.totalReleases ?? 0} resets
+          </div>
         </div>
 
         <div className="grid grid-cols-[1fr_96px] items-center gap-2 sm:grid-cols-[1fr_120px] md:block">
@@ -174,15 +177,16 @@ export default function VentInput({
         <DailyBossCard
           boss={challengeBoss ?? dailyBoss}
           challenge={Boolean(challengeBoss)}
+          benchmarkSeconds={challengeBoss ? challengeBenchmarkSeconds : null}
           onPlay={() => onPlayPublicBoss(challengeBoss ?? dailyBoss)}
         />
 
         <div className="grid grid-cols-2 gap-2" aria-label="One-tap bad vibe scenarios">
-          {EXAMPLE_PROMPTS.map((example) => (
+          {QUICK_SCENARIOS.map((example) => (
             <button
               key={example.label}
               type="button"
-              onClick={() => chooseExample(example.prompt)}
+              onClick={() => chooseScenario(example.bossId)}
               disabled={loading}
               className="min-h-12 rounded-2xl border-2 border-brand-ink bg-white px-3 py-2 text-left text-xs font-black text-brand-ink shadow-[3px_3px_0_#17140f] transition-transform hover:bg-brand-yellow active:translate-x-px active:translate-y-px disabled:opacity-40"
             >
@@ -195,6 +199,7 @@ export default function VentInput({
         <ProgressHub
           collection={collection}
           analytics={analytics}
+          progression={progression}
           open={collectionOpen}
           onToggle={() => {
             const next = !collectionOpen;

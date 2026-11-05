@@ -117,7 +117,7 @@ npm run start
 | `UPSTASH_REDIS_REST_URL` | Optional | Shared rate-limit store so serverless instances share one AI budget; also stores anonymous product analytics counters (separate `fyua:` key prefix) |
 | `UPSTASH_REDIS_REST_TOKEN` | Optional | Companion token for the Upstash REST gate |
 | `NEXT_PUBLIC_ANALYTICS_ENABLED` | Optional | Set to `true` **only in Vercel Production** env vars to collect anonymous PMF events. Unset everywhere else so dev/preview/local builds never pollute production analytics |
-| `ANALYTICS_REPORT_KEY` | Optional | Secret query key for the founder-only report at `/api/analytics/report?key=…` |
+| `ANALYTICS_REPORT_KEY` | Optional | Bearer secret for the founder-only report. Send it only in the `Authorization` header, never in a URL |
 
 ## Deployment
 
@@ -158,7 +158,7 @@ Next validation steps before scaling:
 
 ## PMF Measurement (anonymous, production-gated)
 
-Before monetization, Unhappy Buster measures real commercial behavior with six anonymous core events, collected **only** when `NEXT_PUBLIC_ANALYTICS_ENABLED=true` is set in Vercel Production and Upstash storage is configured. Development, preview, and local builds never send anything. Analytics always fails open: if the endpoint or store is unavailable, gameplay is completely unaffected.
+Before monetization, Unhappy Buster measures real commercial behavior with anonymous allowlisted events, collected **only** when `NEXT_PUBLIC_ANALYTICS_ENABLED=true` is set in Vercel Production and Upstash storage is configured. Development, preview, and local builds never send anything. Analytics always fails open: gameplay is unaffected, and only the ingestion route's persisted-batch `202` acknowledgement marks visit/start as sent; every other outcome remains retryable.
 
 | Event | Trigger | Properties |
 |-------|---------|------------|
@@ -166,20 +166,23 @@ Before monetization, Unhappy Buster measures real commercial behavior with six a
 | `start` | Explicit loop start (vent submit, scenario chip, daily boss, challenge), once per session | `entry_type`: organic (typed vent) / custom (scenario chip) / daily / challenge |
 | `boss_revealed` | Boss reveal shown (AI result or public boss) | `boss_source`: custom / scenario / daily / challenge · `generation_mode`: live_ai / curated_fallback (custom & scenario only) |
 | `arena_started` | Arena actually begins | `boss_source`, `generation_mode?` |
+| `first_attack` | First genuine arena attack | `boss_source`, `generation_mode?` |
 | `arena_completed` | Genuine terminal outcome (defeated / released / named) | `boss_source`, `generation_mode?`, `result`, `duration_bucket` (under_10 / 10_to_20 / 20_to_30 / over_30) |
-| `share` | User invokes a share action | `channel`: native / download |
+| `challenge_landed` / `challenge_started` / `challenge_completed` | Challenge landing, acceptance, and completion | Completion uses allowlisted `result` and `duration_bucket` only |
+| `share_attempt` / `share_success` | Share intent and confirmed outcome | `channel`: native / download |
 
-Every event also carries: a random anonymous installation ID (localStorage), a random per-tab session ID (sessionStorage), a server timestamp, and normalized UTM labels (`utm_source` / `utm_medium` / `utm_campaign`, lowercase `[a-z0-9._-]`, ≤48 chars) when present. The server rejects any event with unknown keys or non-enum values, so vent content is structurally impossible to store.
+Every event carries a random anonymous installation ID (localStorage), a random per-tab session ID (sessionStorage), and normalized UTM labels (`utm_source` / `utm_medium` / `utm_campaign`, lowercase `[a-z0-9._-]`, ≤48 chars) when present; the server assigns its UTC ingestion day. The server rejects any event with unknown keys or non-enum values, so vent content is structurally impossible to store.
 
-**Measurable funnel:** visit → start → boss_revealed → arena_started → arena_completed → share. Custom-boss generation = `boss_revealed` with `boss_source` custom/scenario. Second fight = session with 2+ `arena_completed` the same UTC day. D1 = installs completing on day X that also completed on day X+1. D7 = installs completing on day X that also completed on days X+6…X+8. North star = installs completing on 2+ distinct days in the last 7 days.
+**Measurable funnel:** visit → start → boss_revealed → arena_started → first_attack → arena_completed → share_attempt → share_success. Funnel steps use distinct anonymous sessions, not raw event volume, and every conversion is cohort-intersected and capped at 100%. D1/D7 are anchored once on each install's first completed fight. North star = installs completing on 2+ distinct days in the last 7 days.
 
 **Founder report (30-day PMF view, no dashboard):**
 
 ```bash
-curl "https://fuck-your-unhappy.vercel.app/api/analytics/report?key=$ANALYTICS_REPORT_KEY&days=14"
+curl -H "Authorization: Bearer $ANALYTICS_REPORT_KEY" \
+  "https://fuck-your-unhappy.vercel.app/api/analytics/report?days=14"
 ```
 
-Returns daily visitors/starts/reveals/arena-starts/completions/shares, funnel rates (activation, boss reveal, arena start, arena completion, share rate), second fights, D1/D7, the north-star count, completes & D1 per UTM source, completion per boss source (daily vs custom vs challenge vs scenario), live-AI vs curated-fallback completion, outcomes, and share channels.
+Returns distinct-install/session funnel counts, challenge acceptance/completion, share attempt/success, second fights, first-completion-cohort D1/D7, the north-star count, and bounded enum-only breakdowns. All analytics keys expire after 95 days; the report scans only TTL-partitioned daily sets with hard key, cursor, and item limits.
 
 **Campaign link convention** (`boss_of_the_day_01`):
 

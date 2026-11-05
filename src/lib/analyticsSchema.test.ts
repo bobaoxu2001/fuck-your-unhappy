@@ -29,11 +29,29 @@ describe("analytics schema", () => {
     expect(
       validateAnalyticsEvent({
         ...baseEvent(),
+        e: "first_attack",
+        p: { boss_source: "challenge" },
+      }),
+    ).not.toBeNull();
+    expect(
+      validateAnalyticsEvent({
+        ...baseEvent(),
         e: "arena_completed",
         p: { boss_source: "daily", result: "defeated", duration_bucket: "10_to_20" },
       }),
     ).not.toBeNull();
+    expect(validateAnalyticsEvent({ ...baseEvent(), e: "challenge_landed" })).not.toBeNull();
+    expect(validateAnalyticsEvent({ ...baseEvent(), e: "challenge_started" })).not.toBeNull();
+    expect(
+      validateAnalyticsEvent({
+        ...baseEvent(),
+        e: "challenge_completed",
+        p: { result: "defeated", duration_bucket: "under_10" },
+      }),
+    ).not.toBeNull();
     expect(validateAnalyticsEvent({ ...baseEvent(), e: "share", p: { channel: "native" } })).not.toBeNull();
+    expect(validateAnalyticsEvent({ ...baseEvent(), e: "share_attempt", p: { channel: "download" } })).not.toBeNull();
+    expect(validateAnalyticsEvent({ ...baseEvent(), e: "share_success", p: { channel: "native" } })).not.toBeNull();
   });
 
   it("rejects unknown events, unknown props, and non-enum values", () => {
@@ -57,7 +75,11 @@ describe("analytics schema", () => {
     expect(
       validateAnalyticsEvent({ ...baseEvent(), e: "arena_completed", p: { boss_source: "daily" } }),
     ).toBeNull();
+    expect(validateAnalyticsEvent({ ...baseEvent(), e: "first_attack" })).toBeNull();
+    expect(validateAnalyticsEvent({ ...baseEvent(), e: "challenge_completed" })).toBeNull();
     expect(validateAnalyticsEvent({ ...baseEvent(), e: "share" })).toBeNull();
+    expect(validateAnalyticsEvent({ ...baseEvent(), e: "share_attempt" })).toBeNull();
+    expect(validateAnalyticsEvent({ ...baseEvent(), e: "share_success" })).toBeNull();
   });
 
   it("rejects malformed identifiers and schema versions", () => {

@@ -7,19 +7,17 @@
  * - Production-gated: nothing is stored unless
  *   NEXT_PUBLIC_ANALYTICS_ENABLED=true (development/preview builds never
  *   pollute production analytics) and Upstash storage is configured.
- * - Any storage/network failure returns 204 anyway: gameplay never depends
- *   on this route.
+ * - Only a fully persisted batch returns 202. Disabled, invalid, throttled,
+ *   or failed writes return a quiet 204 so the client can retry session flags
+ *   without ever making gameplay depend on analytics.
  */
 import { NextRequest, NextResponse } from "next/server";
 import { validateEventBatch } from "@/lib/analyticsSchema";
 import {
-  ANALYTICS_RETENTION_SECONDS,
-  RedisCommand,
+  buildDeferredWritePipeline,
   buildWritePipeline,
-  compSrcKey,
   createUpstashStoreReader,
   getAnalyticsStoreEnv,
-  resolveCompletionSource,
 } from "@/lib/analyticsStorage";
 import { checkKeyedGate } from "@/lib/requestGate";
 
@@ -31,6 +29,10 @@ const NO_STORE_HEADERS = { "Cache-Control": "no-store, max-age=0" };
 
 function noContent(): NextResponse {
   return new NextResponse(null, { status: 204, headers: NO_STORE_HEADERS });
+}
+
+function accepted(): NextResponse {
+  return new NextResponse(null, { status: 202, headers: NO_STORE_HEADERS });
 }
 
 export async function POST(req: NextRequest) {
@@ -58,17 +60,11 @@ export async function POST(req: NextRequest) {
     const plan = buildWritePipeline(batch, new Date());
     const stage1Results = await store.pipeline(plan.commands);
 
-    const stage2: RedisCommand[] = [];
-    for (const completion of plan.completions) {
-      const storedSource = stage1Results[completion.hgetIndex];
-      const source = resolveCompletionSource(storedSource, completion.event);
-      const key = compSrcKey(completion.day, source);
-      stage2.push(["SADD", key, completion.event.i]);
-      stage2.push(["EXPIRE", key, ANALYTICS_RETENTION_SECONDS]);
-    }
+    const stage2 = buildDeferredWritePipeline(plan, stage1Results);
     if (stage2.length > 0) {
       await store.pipeline(stage2);
     }
+    return accepted();
   } catch {
     // Analytics must fail open: never surface errors, never break gameplay.
   }

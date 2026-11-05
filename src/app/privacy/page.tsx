@@ -29,13 +29,13 @@ export default function PrivacyPage() {
           <div>
             <h2 className="text-xs font-black uppercase tracking-widest text-brand-purple">What stays on this device</h2>
             <p className="mt-1">
-              Streak counts, fictional monster labels, bounded play stats, unlocks, a voice preference, allowlisted aggregate event counters, and two random anonymous identifiers (an installation ID and a per-tab session ID). These live in your browser&apos;s local or session storage. They are not synced to an Unhappy Buster account, because there is no account.
+              Reset Rank XP, recent active-day keys for the 3-of-7 rhythm, allowlisted public Boss IDs, fictional monster labels, bounded mastery/play stats, cosmetic unlocks, a voice preference, allowlisted aggregate event counters, and two random anonymous identifiers (an installation ID and a per-tab session ID). These live in your browser&apos;s local or session storage. They are not synced to an Unhappy Buster account, because there is no account.
             </p>
           </div>
           <div>
             <h2 className="text-xs font-black uppercase tracking-widest text-brand-purple">What is never stored</h2>
             <p className="mt-1">
-              Raw vent text is not written to local storage, share cards, challenge URLs, or analytics payloads. Clearing the Field Guide deletes the device-side counters, streaks, voice preference, and collection.
+              Raw vent text is not written to local storage, share cards, challenge URLs, or analytics payloads. Clearing the Field Guide deletes the device-side counters, rank, recent activity dates, voice preference, and collection.
             </p>
           </div>
           <div>
@@ -47,7 +47,7 @@ export default function PrivacyPage() {
           <div>
             <h2 className="text-xs font-black uppercase tracking-widest text-brand-purple">Anonymous product analytics (production only)</h2>
             <p className="mt-1">
-              Only when the deployed app has analytics enabled, Unhappy Buster sends a small set of anonymous product events to its own storage (our Upstash Redis instance — no third-party analytics provider, no advertising network). Each event carries the random installation and session IDs above, a timestamp, the event name, and at most a few bounded labels. The event names are: visit, start, boss revealed, arena started, arena completed (with outcome, duration bucket, and boss source), and share. The bounded labels are: boss source (daily / custom / challenge / scenario), live-AI vs curated-fallback generation, and UTM campaign labels when a link included them.
+              Only when the deployed app has analytics enabled, Unhappy Buster sends a small set of anonymous product events to its own storage (our Upstash Redis instance — no third-party analytics provider, no advertising network). Each event carries the random installation and session IDs above, an allowlisted event name, and at most a few bounded labels; the server records the UTC day. Events cover visits, starts, first attacks, Boss reveals, arena starts/completions, challenge land/start/complete, and share attempts/successes. The bounded labels are Boss source (daily / custom / challenge / scenario), live-AI vs curated-fallback generation, result and duration buckets, share channel, and normalized UTM campaign labels when a link included them.
             </p>
             <p className="mt-1">
               Analytics never receives your vent text, redacted vent text, boss-generation prompts, names, emails, phone numbers, boss descriptions derived from your vent, share-card text, or AI responses. There are no cookies, no fingerprinting, and no profiles. Counters are kept for about 95 days. The &quot;Clear data&quot; control in the Field Guide resets your local anonymous identifiers; previously sent counters simply remain as aggregate counts.
@@ -57,6 +57,12 @@ export default function PrivacyPage() {
             <h2 className="text-xs font-black uppercase tracking-widest text-brand-purple">Sharing</h2>
             <p className="mt-1">
               Optional share cards and challenge links contain only a public fictional boss and, sometimes, a 1–300 second benchmark. They cannot carry your vent or identity.
+            </p>
+          </div>
+          <div>
+            <h2 className="text-xs font-black uppercase tracking-widest text-brand-purple">Install and offline mode</h2>
+            <p className="mt-1">
+              If you install the app after completing at least two rounds, the browser may cache the public app shell, mascot, icons, and safe public pages for offline use. Raw vent text is never added to the service-worker cache. You can remove the installed app or clear site data through your browser at any time.
             </p>
           </div>
           <div>

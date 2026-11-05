@@ -8,7 +8,7 @@ import {
   useAnimationControls,
   useReducedMotion,
 } from "framer-motion";
-import { MonsterData } from "@/lib/types";
+import { ArenaMode, MonsterData } from "@/lib/types";
 import { SCENES, SceneConfig, getScene } from "@/lib/scenes";
 import { TOOLS, ToolConfig, getTool } from "@/lib/tools";
 import {
@@ -42,9 +42,22 @@ import { VoiceToggle } from "@/components/VoiceToggle";
 
 const ARENA_SECONDS = 30;
 
+const PHASE_TWO_COPY: Record<MonsterData["vibe"], { title: string; cue: string; emoji: string }> = {
+  corporate: { title: "MEETING MUTINY", cue: "The excuses escalate. Read the cue, then counter.", emoji: "📎" },
+  family: { title: "GUILT TRIP TURBO", cue: "Old patterns are louder, not stronger.", emoji: "🧳" },
+  dating: { title: "MIXED-SIGNAL STORM", cue: "Ignore the noise. Follow the visible tell.", emoji: "📵" },
+  friendship: { title: "GROUP-CHAT MAYHEM", cue: "Direct counters beat vague energy.", emoji: "💬" },
+  school: { title: "DEADLINE OVERDRIVE", cue: "One cue, one move, no panic required.", emoji: "📝" },
+  online: { title: "NOTIFICATION SWARM", cue: "Stay deliberate while the feed gets loud.", emoji: "📳" },
+  general: { title: "EXCUSE OVERDRIVE", cue: "The pattern changed shape. Your choices still matter.", emoji: "😤" },
+};
+
 interface VentArenaProps {
   monster: MonsterData;
   unlockedIds?: string[];
+  initialMode?: ArenaMode;
+  lockMode?: boolean;
+  deterministicSeed?: string;
   onGameEvent?: (event: "first_attack" | "phase_two_reached" | "rage_activated" | "boss_defeated") => void;
   onFinish: (
     hitCount: number,
@@ -56,6 +69,9 @@ interface VentArenaProps {
     rageActivations: number,
     remainingHP: number,
     elapsedSeconds: number,
+    arenaMode: ArenaMode,
+    correctCounterCount: number,
+    uniqueAttackCount: number,
   ) => void;
 }
 
@@ -91,6 +107,15 @@ function randomInt(min: number, max: number) {
   return Math.floor(Math.random() * (max - min + 1)) + min;
 }
 
+function hashSeed(value: string) {
+  let hash = 2166136261;
+  for (let index = 0; index < value.length; index += 1) {
+    hash ^= value.charCodeAt(index);
+    hash = Math.imul(hash, 16777619);
+  }
+  return hash >>> 0;
+}
+
 function buzz(pattern: number | number[]) {
   if (typeof navigator === "undefined" || typeof navigator.vibrate !== "function") return;
   try {
@@ -100,7 +125,15 @@ function buzz(pattern: number | number[]) {
   }
 }
 
-export default function VentArena({ monster, unlockedIds, onGameEvent, onFinish }: VentArenaProps) {
+export default function VentArena({
+  monster,
+  unlockedIds,
+  initialMode = "calm",
+  lockMode = false,
+  deterministicSeed,
+  onGameEvent,
+  onFinish,
+}: VentArenaProps) {
   const [hits, setHits] = useState(0);
   const [combo, setCombo] = useState(0);
   const [monsterHP, setMonsterHP] = useState(HP_MAX);
@@ -113,6 +146,7 @@ export default function VentArena({ monster, unlockedIds, onGameEvent, onFinish 
   const [timeLeft, setTimeLeft] = useState(ARENA_SECONDS);
   const [timerStarted, setTimerStarted] = useState(false);
   const [timerExpired, setTimerExpired] = useState(false);
+  const [arenaMode, setArenaMode] = useState<ArenaMode>(initialMode);
   const [bossPhase, setBossPhase] = useState<1 | 2>(1);
   const [bossIntent, setBossIntent] = useState<BossIntent>("wobble");
   const [phaseFlash, setPhaseFlash] = useState(false);
@@ -121,7 +155,9 @@ export default function VentArena({ monster, unlockedIds, onGameEvent, onFinish 
   const [toolId, setToolId] = useState("slipper");
   const [tauntIndex, setTauntIndex] = useState(0);
   const [hitAnimation, setHitAnimation] = useState<AttackId | null>(null);
-  const [combatMessage, setCombatMessage] = useState("Tap the boss or choose a move. Stop whenever you feel done.");
+  const [combatMessage, setCombatMessage] = useState(() => initialMode === "calm"
+    ? "Calm mode is untimed. Tap the boss for a guided counter and stop whenever you want."
+    : "Arcade mode is manual. Read the cue, choose the matching move, and beat the clock.");
   const [floats, setFloats] = useState<FloatingText[]>([]);
   const [particles, setParticles] = useState<SceneParticle[]>([]);
   const [confetti, setConfetti] = useState<ConfettiPiece[]>([]);
@@ -147,6 +183,9 @@ export default function VentArena({ monster, unlockedIds, onGameEvent, onFinish 
   const timerStartedRef = useRef(false);
   const bossPhaseRef = useRef<1 | 2>(1);
   const bossIntentRef = useRef<BossIntent>("wobble");
+  const correctCounterCountRef = useRef(0);
+  const usedAttacksRef = useRef(new Set<AttackId>());
+  const seededStateRef = useRef(hashSeed(deterministicSeed ?? monster.name));
 
   const arenaControls = useAnimationControls();
   const reduceMotion = useReducedMotion();
@@ -161,9 +200,22 @@ export default function VentArena({ monster, unlockedIds, onGameEvent, onFinish 
     ...TOOLS.map(({ id }) => id),
     ...FINISHERS.map(({ id }) => id),
   ]);
+  const availableScenes = SCENES.filter(({ id }) => unlockedSet.has(id));
+  const availableTools = TOOLS.filter(({ id }) => unlockedSet.has(id));
   const availableFinishers = FINISHERS.filter(({ id }) => unlockedSet.has(id));
   const finisher = availableFinishers[availableFinishers.length - 1] ?? FINISHERS[0];
   const finisherReady = isFinisherReady(bossPhase, rage, monsterHP);
+  const phaseTwoCopy = PHASE_TWO_COPY[monster.vibe];
+
+  const chooseArenaMode = (nextMode: ArenaMode) => {
+    if (lockMode || timerStartedRef.current || hitCountRef.current > 0) return;
+    setArenaMode(nextMode);
+    setTimerExpired(false);
+    setTimeLeft(ARENA_SECONDS);
+    setCombatMessage(nextMode === "calm"
+      ? "Calm mode is untimed. Tap the boss for a guided counter and stop whenever you want."
+      : "Arcade mode is manual. Read the cue, choose the matching move, and beat the clock.");
+  };
 
   const schedule = useCallback((callback: () => void, delay: number) => {
     const timeoutId = window.setTimeout(() => {
@@ -216,6 +268,12 @@ export default function VentArena({ monster, unlockedIds, onGameEvent, onFinish 
     claimingRef.current = true;
     setClaiming(true);
     stop();
+    if (timerStartedAtRef.current !== null) {
+      elapsedSecondsRef.current = Math.max(
+        elapsedSecondsRef.current,
+        Math.floor((Date.now() - timerStartedAtRef.current) / 1_000),
+      );
+    }
     onFinish(
       hitCountRef.current,
       bestComboRef.current,
@@ -226,8 +284,11 @@ export default function VentArena({ monster, unlockedIds, onGameEvent, onFinish 
       rageCountRef.current,
       monsterHPRef.current,
       elapsedSecondsRef.current,
+      arenaMode,
+      correctCounterCountRef.current,
+      usedAttacksRef.current.size,
     );
-  }, [onFinish, sceneId, stop, toolId]);
+  }, [arenaMode, onFinish, sceneId, stop, toolId]);
 
   const activateRage = useCallback(() => {
     if (isRagingRef.current || rage < RAGE_MAX || isOver || timerExpired) return;
@@ -314,13 +375,21 @@ export default function VentArena({ monster, unlockedIds, onGameEvent, onFinish 
     const attack = ATTACKS.find((candidate) => candidate.id === attackId);
     if (!attack) return;
     const isCounter = bossIntentRef.current === attackIdToIntent(attackId);
+    usedAttacksRef.current.add(attackId);
+    if (isCounter) correctCounterCountRef.current += 1;
+    const roll = deterministicSeed
+      ? (min: number, max: number) => {
+          seededStateRef.current = (Math.imul(seededStateRef.current, 1664525) + 1013904223) >>> 0;
+          return min + (seededStateRef.current % (max - min + 1));
+        }
+      : randomInt;
     const appliedDamage = resolveAttackDamage({
       attackId,
       isCounter,
       bossPhase: bossPhaseRef.current,
       isRaging: isRagingRef.current,
       remainingHp: monsterHPRef.current,
-      roll: randomInt,
+      roll,
     });
 
     if (attackId === "slap") buzz(8);
@@ -394,10 +463,14 @@ export default function VentArena({ monster, unlockedIds, onGameEvent, onFinish 
       setBossPhase(2);
       setPhaseFlash(true);
       onGameEvent?.("phase_two_reached");
-      spawnFloat("PHASE 2 · EXCUSE OVERDRIVE", "#4C1D95", true);
+      spawnFloat(`PHASE 2 · ${phaseTwoCopy.title}`, "#4C1D95", true);
       schedule(() => setPhaseFlash(false), reduceMotion ? 180 : 1_050);
     }
-    const nextBossIntent = nextIntent(bossIntentRef.current, pickRandom);
+    const nextBossIntent = nextIntent(bossIntentRef.current, (options) => {
+      if (!deterministicSeed) return pickRandom(options);
+      seededStateRef.current = (Math.imul(seededStateRef.current, 1664525) + 1013904223) >>> 0;
+      return options[seededStateRef.current % options.length];
+    });
     bossIntentRef.current = nextBossIntent;
     setBossIntent(nextBossIntent);
     if (rawNextHP === 0) {
@@ -419,14 +492,17 @@ export default function VentArena({ monster, unlockedIds, onGameEvent, onFinish 
     speak,
     taunts.length,
     tool,
+    deterministicSeed,
+    phaseTwoCopy.title,
   ]);
 
   const handleTap = useCallback(() => {
+    if (arenaMode !== "calm") return;
     handleAttack(INTENTS[bossIntentRef.current].counter);
-  }, [handleAttack]);
+  }, [arenaMode, handleAttack]);
 
   useEffect(() => {
-    if (!timerStarted || victoryPhase !== 0) return;
+    if (!timerStarted || victoryPhase !== 0 || arenaMode !== "arcade") return;
     const interval = window.setInterval(() => {
       const startedAt = timerStartedAtRef.current;
       if (startedAt === null) return;
@@ -440,7 +516,7 @@ export default function VentArena({ monster, unlockedIds, onGameEvent, onFinish 
       }
     }, 250);
     return () => window.clearInterval(interval);
-  }, [timerStarted, victoryPhase]);
+  }, [arenaMode, timerStarted, victoryPhase]);
 
   useEffect(() => () => {
     if (comboTimerRef.current) window.clearTimeout(comboTimerRef.current);
@@ -471,33 +547,60 @@ export default function VentArena({ monster, unlockedIds, onGameEvent, onFinish 
       <section className="w-full rounded-[1.5rem] bg-white/90 p-3 shadow-lg ring-1 ring-black/5">
         <div className="flex items-center justify-between gap-3">
           <div className="min-w-0 text-left">
-            <p className="text-[9px] font-black uppercase tracking-[0.2em] text-brand-purple">30-second private arena</p>
+            <p className="text-[11px] font-black uppercase tracking-[0.16em] text-brand-purple">
+              {arenaMode === "arcade" ? "30-second strategy arena" : "Untimed calm arena"}
+            </p>
             <p className="truncate text-sm font-black text-gray-900">{monster.name} · {monster.archetype}</p>
           </div>
           <button
             type="button"
             onClick={finishBattle}
             disabled={claiming || victoryPhase === 1 || finisherActive}
-            className="min-h-10 shrink-0 rounded-full bg-gray-100 px-4 text-xs font-black uppercase tracking-wide text-gray-700 ring-1 ring-black/5 disabled:opacity-40"
+            className="min-h-11 shrink-0 rounded-full bg-gray-100 px-4 text-xs font-black uppercase tracking-wide text-gray-700 ring-1 ring-black/5 disabled:opacity-40"
           >
             {timerExpired ? "Take result ✓" : hits === 0 ? "Name it & close" : "I’m good ✓"}
           </button>
         </div>
 
-        <div className="mt-2 grid grid-cols-3 gap-1 rounded-2xl bg-gray-100 p-1" aria-label="Choose arena scene">
-          {SCENES.map((candidate) => (
+        <div className="mt-2 grid grid-cols-2 gap-1 rounded-2xl bg-gray-100 p-1" aria-label="Choose play mode">
+          {([
+            ["calm", "🌿 Calm", "Guided · untimed"],
+            ["arcade", "⚡ Arcade", "Manual · 30 sec"],
+          ] as const).map(([id, label, detail]) => (
+            <button
+              key={id}
+              type="button"
+              onClick={() => chooseArenaMode(id)}
+              disabled={lockMode || timerStarted || hits > 0}
+              aria-pressed={arenaMode === id}
+              className={`min-h-11 rounded-xl px-2 py-1 text-left transition-colors disabled:cursor-default ${
+                arenaMode === id ? "bg-brand-purple text-white shadow" : "bg-transparent text-gray-600"
+              }`}
+            >
+              <span className="block text-xs font-black">{label}</span>
+              <span className="block text-[10px] font-bold opacity-75">{detail}</span>
+            </button>
+          ))}
+        </div>
+        {lockMode && (
+          <p className="mt-1.5 text-center text-[10px] font-black uppercase tracking-wide text-brand-purple">
+            Friend challenges use the same fair Arcade rules for everyone
+          </p>
+        )}
+
+        <div className="scrollbar-hide mt-2 flex gap-1 overflow-x-auto rounded-2xl bg-gray-100 p-1" aria-label="Choose arena scene">
+          {availableScenes.map((candidate) => (
             <button
               key={candidate.id}
               type="button"
               onClick={() => setSceneId(candidate.id)}
-              disabled={!unlockedSet.has(candidate.id)}
               aria-pressed={sceneId === candidate.id}
-              aria-label={unlockedSet.has(candidate.id) ? candidate.label : `${candidate.label} locked`}
-              className={`min-h-9 rounded-xl px-2 text-[10px] font-black uppercase tracking-wide transition-colors disabled:cursor-not-allowed disabled:opacity-35 ${
+              aria-label={candidate.label}
+              className={`min-h-11 min-w-[84px] flex-1 rounded-xl px-2 text-[10px] font-black uppercase tracking-wide transition-colors ${
                 sceneId === candidate.id ? "bg-brand-purple text-white shadow" : "text-gray-600"
               }`}
             >
-              <span aria-hidden>{unlockedSet.has(candidate.id) ? candidate.emoji : "🔒"}</span> {candidate.label}
+              <span aria-hidden>{candidate.emoji}</span> {candidate.label}
             </button>
           ))}
         </div>
@@ -537,8 +640,10 @@ export default function VentArena({ monster, unlockedIds, onGameEvent, onFinish 
           </div>
           <div className="flex items-center gap-1.5">
             <div className="rounded-xl bg-gray-50 px-2 py-1.5 text-center ring-1 ring-black/5" aria-live="polite">
-              <p className="text-base font-black text-gray-900">{timeLeft}</p>
-              <p className="text-[8px] font-black uppercase tracking-wider text-gray-500">{timerStarted ? "sec" : "on first hit"}</p>
+              <p className="text-base font-black text-gray-900">{arenaMode === "calm" ? "∞" : timeLeft}</p>
+              <p className="text-[10px] font-black uppercase tracking-wider text-gray-500">
+                {arenaMode === "calm" ? "untimed" : timerStarted ? "sec" : "on first hit"}
+              </p>
             </div>
             <VoiceToggle
               supported={isSupported}
@@ -601,9 +706,9 @@ export default function VentArena({ monster, unlockedIds, onGameEvent, onFinish 
               transition={{ duration: reduceMotion ? 0.1 : 1 }}
               className="pointer-events-none absolute inset-0 z-50 flex flex-col items-center justify-center bg-brand-purple-deep/95 px-6 text-center text-white"
             >
-              <span className="text-4xl" aria-hidden>😤</span>
-              <p className="font-display text-4xl tracking-wide text-brand-yellow">EXCUSE OVERDRIVE</p>
-              <p className="mt-1 text-xs font-black uppercase tracking-widest">Read the cue. Counters now hit harder.</p>
+              <span className="text-4xl" aria-hidden>{phaseTwoCopy.emoji}</span>
+              <p className="font-display text-4xl tracking-wide text-brand-yellow">{phaseTwoCopy.title}</p>
+              <p className="mt-1 text-xs font-black uppercase tracking-widest">{phaseTwoCopy.cue}</p>
             </motion.div>
           )}
         </AnimatePresence>
@@ -667,10 +772,12 @@ export default function VentArena({ monster, unlockedIds, onGameEvent, onFinish 
         <motion.button
           type="button"
           onClick={handleTap}
-          disabled={isOver || timerExpired}
+          disabled={isOver || timerExpired || arenaMode === "arcade"}
           animate={monsterAnimation}
           transition={reduceMotion ? { duration: 0.01 } : { type: "spring", stiffness: 520, damping: 12 }}
-          aria-label={`${INTENTS[bossIntent].cue} against fictional boss ${monster.name}`}
+          aria-label={arenaMode === "calm"
+            ? `${INTENTS[bossIntent].cue} against fictional boss ${monster.name}`
+            : `Boss target. Read ${INTENTS[bossIntent].label} and choose a move below.`}
           className={`relative z-10 aspect-square w-[min(54%,190px)] overflow-hidden rounded-[1.5rem] bg-white shadow-2xl ring-4 disabled:cursor-default ${
             bossPhase === 2
               ? "ring-brand-yellow saturate-125 shadow-[0_0_32px_rgba(255,214,0,0.48)]"
@@ -750,50 +857,59 @@ export default function VentArena({ monster, unlockedIds, onGameEvent, onFinish 
           <span className="text-[9px] font-black uppercase tracking-widest text-gray-600">Prop</span>
           <span className="text-[10px] font-black uppercase tracking-wide text-brand-purple">{tool.emoji} {tool.label}</span>
         </div>
-        <div className="mt-1 grid grid-cols-5 gap-1.5">
-          {TOOLS.map((candidate) => {
-            const unlocked = unlockedSet.has(candidate.id);
+        <div className="scrollbar-hide mt-1 flex gap-1.5 overflow-x-auto">
+          {availableTools.map((candidate) => {
             return (
               <button
                 key={candidate.id}
                 type="button"
                 onClick={() => setToolId(candidate.id)}
-                disabled={!unlocked}
-                aria-label={unlocked ? `${candidate.label}: ${candidate.feeling}` : `${candidate.label} locked`}
+                aria-label={`${candidate.label}: ${candidate.feeling}`}
                 aria-pressed={toolId === candidate.id}
-                className={`min-h-11 rounded-xl text-xl transition-all ${
+                className={`min-h-11 min-w-12 flex-1 rounded-xl text-xl transition-all ${
                   toolId === candidate.id
                     ? "border-2 border-brand-purple bg-white shadow"
                     : "border-2 border-transparent bg-white/65"
-                } disabled:cursor-not-allowed disabled:opacity-35`}
+                }`}
               >
-                <span aria-hidden>{unlocked ? candidate.emoji : "🔒"}</span>
+                <span aria-hidden>{candidate.emoji}</span>
               </button>
             );
           })}
         </div>
       </section>
 
-      <div className="grid w-full grid-cols-3 gap-2">
-        {ATTACKS.map((attack) => (
-          <motion.button
-            key={attack.id}
-            type="button"
-            whileTap={{ scale: reduceMotion ? 1 : 0.92 }}
-            onClick={() => handleAttack(attack.id)}
-            disabled={isOver || timerExpired}
-            className="flex min-h-16 flex-col items-center justify-center rounded-2xl px-2 py-2 text-[10px] font-black uppercase tracking-wide shadow-md disabled:opacity-45"
-            style={{
-              backgroundColor: isRaging ? "#FF4500" : attack.color,
-              color: isRaging ? "#FFFFFF" : attack.textColor,
-            }}
-          >
-            <span className="text-xl leading-none" aria-hidden>{attack.emoji}</span>
-            <span className="mt-1">{attack.label}</span>
-            <span className="text-[8px] opacity-75">{attack.detail}</span>
-          </motion.button>
-        ))}
-      </div>
+      {arenaMode === "arcade" ? (
+        <div className="grid w-full grid-cols-3 gap-2">
+          {ATTACKS.map((attack) => (
+            <motion.button
+              key={attack.id}
+              type="button"
+              whileTap={{ scale: reduceMotion ? 1 : 0.92 }}
+              onClick={() => handleAttack(attack.id)}
+              disabled={isOver || timerExpired}
+              className="flex min-h-16 flex-col items-center justify-center rounded-2xl px-2 py-2 text-[11px] font-black uppercase tracking-wide shadow-md disabled:opacity-45"
+              style={{
+                backgroundColor: isRaging ? "#FF4500" : attack.color,
+                color: isRaging ? "#FFFFFF" : attack.textColor,
+              }}
+            >
+              <span className="text-xl leading-none" aria-hidden>{attack.emoji}</span>
+              <span className="mt-1">{attack.label}</span>
+              <span className="text-[10px] opacity-75">{attack.detail}</span>
+            </motion.button>
+          ))}
+        </div>
+      ) : (
+        <button
+          type="button"
+          onClick={handleTap}
+          disabled={isOver}
+          className="min-h-14 w-full rounded-2xl bg-emerald-600 px-4 py-3 text-sm font-black uppercase tracking-wide text-white shadow-md disabled:opacity-45"
+        >
+          🌿 Guided counter · tap boss or tap here
+        </button>
+      )}
 
       {victoryPhase === 2 ? (
         <button
@@ -822,12 +938,14 @@ export default function VentArena({ monster, unlockedIds, onGameEvent, onFinish 
           className="min-h-11 w-full rounded-2xl border-2 border-orange-200 bg-orange-50 px-4 py-2 text-xs font-black uppercase tracking-wide text-orange-700 transition-colors enabled:bg-orange-500 enabled:text-white disabled:opacity-55"
         >
           {isRaging
-            ? "Boundary boost active · 2× arcade points"
+            ? "Boundary boost active · 2× damage"
             : rage >= RAGE_MAX
-              ? "Activate boundary boost · 2× arcade points"
+              ? "Activate boundary boost · 2× damage"
               : timerStarted
                 ? "Read the cue to charge the finisher"
-                : "Timer starts with your first attack"}
+                : arenaMode === "arcade"
+                  ? "Timer starts with your first attack"
+                  : "No timer. Stop whenever you feel done."}
         </button>
       )}
     </div>

@@ -1,10 +1,8 @@
 import {
-  ANALYTICS_RETENTION_SECONDS,
   RedisCommand,
   StoreReader,
+  buildDeferredWritePipeline,
   buildWritePipeline,
-  compSrcKey,
-  resolveCompletionSource,
 } from "./analyticsStorage";
 import { WireAnalyticsEvent } from "./analyticsSchema";
 
@@ -34,7 +32,7 @@ export function memoryStorage(): Storage {
 
 /** Minimal in-memory Redis covering the commands the analytics layer uses. */
 export class FakeRedisStore implements StoreReader {
-  private strings = new Map<string, number>();
+  private strings = new Map<string, string | number>();
   private sets = new Map<string, Set<string>>();
   private hashes = new Map<string, Map<string, string>>();
   private zsets = new Map<string, Map<string, number>>();
@@ -49,9 +47,17 @@ export class FakeRedisStore implements StoreReader {
     switch (name) {
       case "INCR": {
         const key = args[0];
-        const next = (this.strings.get(key) ?? 0) + 1;
+        const next = Number(this.strings.get(key) ?? 0) + 1;
         this.strings.set(key, next);
         return next;
+      }
+      case "SET": {
+        const key = args[0];
+        const value = args[1];
+        const options = new Set(args.slice(2).map((item) => item.toUpperCase()));
+        if (options.has("NX") && this.strings.has(key)) return null;
+        this.strings.set(key, value);
+        return "OK";
       }
       case "EXPIRE":
         return 1;
@@ -117,7 +123,11 @@ export class FakeRedisStore implements StoreReader {
   }
 
   getString(key: string): number {
-    return this.strings.get(key) ?? 0;
+    return Number(this.strings.get(key) ?? 0);
+  }
+
+  getValue(key: string): string | number | null {
+    return this.strings.get(key) ?? null;
   }
 
   getSet(key: string): Set<string> {
@@ -141,14 +151,7 @@ export async function writeAnalyticsBatch(
 ): Promise<void> {
   const plan = buildWritePipeline(events, now);
   const results = await store.pipeline(plan.commands);
-  const stage2: RedisCommand[] = [];
-  for (const completion of plan.completions) {
-    const storedSource = results[completion.hgetIndex];
-    const source = resolveCompletionSource(storedSource, completion.event);
-    const key = compSrcKey(completion.day, source);
-    stage2.push(["SADD", key, completion.event.i]);
-    stage2.push(["EXPIRE", key, ANALYTICS_RETENTION_SECONDS]);
-  }
+  const stage2 = buildDeferredWritePipeline(plan, results);
   if (stage2.length > 0) await store.pipeline(stage2);
 }
 
@@ -159,3 +162,5 @@ export const TEST_UUID_D = "44444444-4444-4444-8444-444444444444";
 export const TEST_SESSION_1 = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 export const TEST_SESSION_2 = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
 export const TEST_SESSION_3 = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+export const TEST_SESSION_4 = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
+export const TEST_SESSION_5 = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";

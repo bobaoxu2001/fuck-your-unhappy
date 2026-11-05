@@ -67,14 +67,75 @@ describe("local collection", () => {
     expect(after.stats.defeated).toBe(1);
 
     const earned = getNewUnlocks(before, after).map(({ id }) => id);
-    expect(earned).toEqual(expect.arrayContaining(["hammer", "chicken", "cooked"]));
+    expect(earned).toEqual(["hammer"]);
     const next = getNextUnlock(after);
-    expect(next?.id).toBe("home");
+    expect(next?.id).toBe("chicken");
     expect(remainingForUnlock(next!)).toBe(1);
   });
 
   it("rejects malformed stored payloads", () => {
     window.localStorage.setItem("unhappy-buster-collection-v1", "{\"schemaVersion\":1,\"encounters\":[{\"name\":\"x\"}]}");
     expect(readCollection().encounters).toEqual([]);
+  });
+
+  it("preserves rewards earned under the original unlock rules", () => {
+    window.localStorage.setItem("unhappy-buster-collection-v1", JSON.stringify({
+      schemaVersion: 1,
+      encounters: [{
+        name: "Legacy Boss",
+        archetype: "calendar moth",
+        vibe: "corporate",
+        outcome: "defeated",
+        dateKey: "2026-08-13",
+        bestCombo: 4,
+      }],
+    }));
+    const ids = readCollection().unlocks.filter(({ unlocked }) => unlocked).map(({ id }) => id);
+    expect(ids).toEqual(expect.arrayContaining(["hammer", "chicken", "cooked"]));
+  });
+
+  it("awards bounded mastery stars only to allowlisted public bosses", () => {
+    const mastered = recordEncounter({
+      monster: { name: "Monday Meeting Moth", archetype: "calendar moth", vibe: "corporate" },
+      outcome: "defeated",
+      fixedBossId: "monday-meeting-moth",
+      arenaMode: "arcade",
+      accuracyPercent: 92,
+      uniqueAttackCount: 3,
+    });
+    expect(mastered.publicBossMastery).toContainEqual(expect.objectContaining({
+      bossId: "monday-meeting-moth",
+      stars: 3,
+      bestAccuracy: 92,
+    }));
+
+    const unsafe = recordEncounter({
+      monster: { name: "Private copy", archetype: "unknown", vibe: "general" },
+      outcome: "named",
+      fixedBossId: "not-an-allowlisted-boss",
+      arenaMode: "calm",
+    });
+    expect(unsafe.publicBossMastery.some(({ bossId }) => bossId === "not-an-allowlisted-boss")).toBe(false);
+  });
+
+  it("keeps a Boss best mastery after its encounter falls out of recent history", () => {
+    recordEncounter({
+      monster: { name: "Monday Meeting Moth", archetype: "calendar moth", vibe: "corporate" },
+      outcome: "defeated",
+      fixedBossId: "monday-meeting-moth",
+      arenaMode: "arcade",
+      accuracyPercent: 95,
+      uniqueAttackCount: 3,
+    });
+    for (let index = 0; index < 101; index += 1) {
+      recordEncounter({
+        monster: { name: `Recent Boss ${index}`, archetype: "recent pattern", vibe: "general" },
+        outcome: "named",
+      });
+    }
+    expect(readCollection().publicBossMastery).toContainEqual(expect.objectContaining({
+      bossId: "monday-meeting-moth",
+      stars: 3,
+    }));
   });
 });

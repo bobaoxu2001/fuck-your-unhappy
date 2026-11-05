@@ -5,10 +5,11 @@ import { DailyBoss } from "@/lib/dailyBoss";
 interface DailyBossCardProps {
   boss: DailyBoss;
   challenge?: boolean;
+  benchmarkSeconds?: number | null;
   onPlay: () => void;
 }
 
-export default function DailyBossCard({ boss, challenge = false, onPlay }: DailyBossCardProps) {
+export default function DailyBossCard({ boss, challenge = false, benchmarkSeconds, onPlay }: DailyBossCardProps) {
   return (
     <section className="relative overflow-hidden rounded-[1.7rem] border-[3px] border-brand-ink bg-brand-purple-deep text-white shadow-[7px_7px_0_#17140f]">
       <div className="absolute -right-6 -top-8 h-28 w-28 rounded-full bg-brand-pink/40 blur-2xl" />
@@ -30,12 +31,17 @@ export default function DailyBossCard({ boss, challenge = false, onPlay }: Daily
           </p>
           <h3 className="mt-1 break-words font-display text-[1.85rem] leading-[0.9] tracking-wide sm:text-4xl">{boss.monster.name}</h3>
           <p className="mt-1.5 line-clamp-2 text-[12px] font-bold leading-snug text-white/80">{boss.challengeCopy}</p>
+          {challenge && benchmarkSeconds && (
+            <p className="mt-2 inline-flex min-h-7 items-center rounded-full bg-brand-yellow px-3 text-[11px] font-black uppercase tracking-wide text-brand-ink">
+              Target · clear in {benchmarkSeconds}s
+            </p>
+          )}
           <button
             type="button"
             onClick={onPlay}
             className="generate-btn mt-3 min-h-12 rounded-full px-5 text-sm font-black uppercase tracking-wide text-brand-ink"
           >
-            {challenge ? "Accept the dare →" : "Fight it now →"}
+            {challenge ? "Play now · skip intro →" : "Fight it now →"}
           </button>
         </div>
       </div>

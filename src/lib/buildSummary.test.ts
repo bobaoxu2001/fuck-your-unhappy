@@ -42,10 +42,18 @@ describe("buildSummary outcomes", () => {
   });
 
   it("requires the boss HP to hit zero before calling it defeated", () => {
-    const summary = buildSummary(monster, 12, 5, 260, 40, 1, 0, 18);
+    const summary = buildSummary(monster, 12, 5, 260, 40, 1, 0, 18, "arcade", 11, 3);
     expect(summary.outcome).toBe("defeated");
     expect(summary.arenaProgress).toBe(100);
     expect(summary.elapsedSeconds).toBe(18);
     expect(summary.nextStep).toMatch(/notification|task/i);
+    expect(summary.accuracyPercent).toBe(92);
+    expect(summary.masteryGrade).toBe("s");
+  });
+
+  it("labels calm mode as guided without turning it into a competitive grade", () => {
+    const summary = buildSummary(monster, 3, 3, 60, 20, 0, 200, 40, "calm", 3, 1);
+    expect(summary.masteryGrade).toBe("guided");
+    expect(summary.accuracyPercent).toBe(100);
   });
 });

@@ -14,10 +14,20 @@ import {
 } from "@/lib/localAnalytics";
 import { clearLocalProgress } from "@/lib/localProgress";
 import { resetRemoteIdentity } from "@/lib/remoteAnalytics";
+import { DAILY_BOSSES } from "@/lib/dailyBoss";
+import {
+  ProgressionState,
+  clearProgression,
+  getResetRankProgress,
+  getResetRankTitle,
+  getUnlockedProgressionRewards,
+  getWeeklyRhythmStatus,
+} from "@/lib/progression";
 
 interface ProgressHubProps {
   collection: CollectionSnapshot;
   analytics: LocalAnalyticsSnapshot;
+  progression: ProgressionState;
   open: boolean;
   onToggle: () => void;
 }
@@ -51,16 +61,22 @@ function latestUniqueEncounters(encounters: readonly CollectionEncounter[]) {
   }).slice(0, 4);
 }
 
-export default function ProgressHub({ collection, analytics, open, onToggle }: ProgressHubProps) {
+export default function ProgressHub({ collection, analytics, progression, open, onToggle }: ProgressHubProps) {
   const [confirmClear, setConfirmClear] = useState(false);
   const unlocked = collection.unlocks.filter(({ unlocked: value }) => value);
   const nextUnlock = collection.unlocks.find(({ unlocked: value }) => !value);
   const recentDiscoveries = latestUniqueEncounters(collection.encounters);
+  const rank = getResetRankProgress(progression.totalXp);
+  const rhythm = getWeeklyRhythmStatus(progression);
+  const masteryStars = collection.publicBossMastery.reduce((sum, boss) => sum + boss.stars, 0);
+  const masteryByBoss = new Map(collection.publicBossMastery.map((boss) => [boss.bossId, boss]));
+  const rankRewards = getUnlockedProgressionRewards(progression.totalXp);
 
   const clearDeviceData = () => {
     clearCollection();
     clearLocalAnalytics();
     clearLocalProgress();
+    clearProgression();
     resetRemoteIdentity();
     try {
       localStorage.removeItem("fyu-tts-enabled");
@@ -83,9 +99,12 @@ export default function ProgressHub({ collection, analytics, open, onToggle }: P
         className="flex min-h-11 w-full items-center justify-between gap-3 text-left"
       >
         <span>
-          <span className="block text-[10px] font-black uppercase tracking-[0.16em] text-brand-purple">Private field guide</span>
+          <span className="block text-[11px] font-black uppercase tracking-[0.14em] text-brand-purple">Private field guide · Lv.{rank.level}</span>
           <span className="block text-sm font-black text-gray-900">
-            {collection.stats.uniqueArchetypes} types · {unlocked.length} unlocks
+            {getResetRankTitle(rank.level)} · {rank.totalXp} XP
+          </span>
+          <span className="mt-1 block h-1.5 w-40 max-w-full overflow-hidden rounded-full bg-gray-200" aria-hidden>
+            <span className="block h-full rounded-full bg-brand-purple" style={{ width: `${rank.percentToNextLevel}%` }} />
           </span>
         </span>
         <span className="rounded-full bg-gray-100 px-3 py-1 text-xs font-black text-gray-600">{open ? "Close" : "Open"}</span>
@@ -93,6 +112,29 @@ export default function ProgressHub({ collection, analytics, open, onToggle }: P
 
       {open && (
         <div id="private-field-guide" className="mt-3 space-y-4 border-t border-gray-100 pt-3">
+          <section className="rounded-2xl bg-brand-purple-deep p-3 text-white" aria-labelledby="reset-rank-title">
+            <div className="flex items-end justify-between gap-3">
+              <div>
+                <h3 id="reset-rank-title" className="text-[11px] font-black uppercase tracking-widest text-brand-yellow">Reset Rank {rank.level}</h3>
+                <p className="text-base font-black">{getResetRankTitle(rank.level)}</p>
+              </div>
+              <p className="text-right text-xs font-black text-white/80">
+                {rank.xpForNextLevel === 0 ? "Max rank" : `${rank.xpIntoLevel} / ${rank.xpForNextLevel} XP`}
+              </p>
+            </div>
+            <div className="mt-2 h-2 overflow-hidden rounded-full bg-white/20" role="progressbar" aria-label="XP toward next Reset Rank" aria-valuemin={0} aria-valuemax={rank.xpForNextLevel || 1} aria-valuenow={rank.xpForNextLevel ? rank.xpIntoLevel : 1}>
+              <div className="h-full rounded-full bg-brand-yellow" style={{ width: `${rank.percentToNextLevel}%` }} />
+            </div>
+            <div className="mt-2 grid grid-cols-2 gap-2 text-[11px] font-bold">
+              <p className="rounded-xl bg-white/10 px-2.5 py-2">Latest reward: {rank.currentReward.label}</p>
+              <p className="rounded-xl bg-white/10 px-2.5 py-2">
+                {rhythm.complete && !rhythm.rewardAvailable
+                  ? "Rolling 7 days: 3/3 · +100 XP collected"
+                  : `Rolling 7 days: ${rhythm.activeDays}/${rhythm.targetDays} · +100 XP at 3`}
+              </p>
+            </div>
+            <p className="mt-2 text-[10px] font-bold text-white/65">Next cosmetic: {rank.nextReward?.label ?? "All rewards earned"} · {rankRewards.length}/30 collected</p>
+          </section>
           <div className="grid grid-cols-4 gap-1.5 text-center">
             {[
               [collection.stats.encounters, "Rounds"],
@@ -116,9 +158,41 @@ export default function ProgressHub({ collection, analytics, open, onToggle }: P
                 <p className="text-xs font-bold text-gray-800">Fictional bosses discovered on this device</p>
               </div>
               <span className="shrink-0 text-[10px] font-black text-brand-purple">
-                {collection.archetypes.length} / ∞
+                {collection.publicBossMastery.length} / {DAILY_BOSSES.length} season bosses
               </span>
             </div>
+
+            <div className="mt-2 grid grid-cols-2 gap-2">
+              <p className="rounded-xl bg-brand-yellow-light px-3 py-2 text-[11px] font-black text-amber-950">
+                ⭐ {masteryStars} mastery stars
+              </p>
+              <p className="rounded-xl bg-purple-50 px-3 py-2 text-[11px] font-black text-brand-purple">
+                1★ any finish · 2★ Arcade win at 75% · 3★ 90% + all moves
+              </p>
+            </div>
+
+            <details className="mt-2 rounded-xl bg-gray-50 ring-1 ring-black/5">
+              <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between px-3 py-2 text-[11px] font-black uppercase tracking-wide text-gray-700 [&::-webkit-details-marker]:hidden">
+                Season codex · {collection.publicBossMastery.length}/{DAILY_BOSSES.length}
+                <span aria-hidden>⌄</span>
+              </summary>
+              <div className="grid grid-cols-4 gap-1.5 border-t border-gray-100 p-2 sm:grid-cols-7">
+                {DAILY_BOSSES.map((boss) => {
+                  const mastery = masteryByBoss.get(boss.id);
+                  return (
+                    <article
+                      key={boss.id}
+                      className={`min-w-0 rounded-xl p-2 text-center ${mastery ? "bg-white" : "bg-gray-100 text-gray-400"}`}
+                      title={mastery ? `${boss.monster.name}: ${mastery.stars} mastery stars` : "Undiscovered season boss"}
+                    >
+                      <p className={`text-2xl ${mastery ? "" : "grayscale opacity-25"}`} aria-hidden>{boss.monster.emoji}</p>
+                      <p className="mt-1 truncate text-[10px] font-black">{mastery ? boss.collectibleLabel : "???"}</p>
+                      <p className="text-[10px] font-black text-amber-600">{mastery ? "★".repeat(mastery.stars) : "☆☆☆"}</p>
+                    </article>
+                  );
+                })}
+              </div>
+            </details>
 
             {recentDiscoveries.length > 0 ? (
               <div className="mt-2 grid grid-cols-2 gap-2">
