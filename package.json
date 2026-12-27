@@ -13,7 +13,7 @@
     "ci:check": "npm run lint -- --max-warnings=0 && npm run typecheck && npm run test && npm run build"
   },
   "engines": {
-    "node": ">=20.9.0"
+    "node": "22.x"
   },
   "dependencies": {
     "framer-motion": "^12.38.0",
@@ -43,5 +43,9 @@
     "eslint-plugin-import": {
       "eslint": "$eslint"
     }
+  },
+  "allowScripts": {
+    "unrs-resolver@1.11.1": true,
+    "fsevents": false
   }
 }
