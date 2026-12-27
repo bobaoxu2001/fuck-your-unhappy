@@ -1,8 +1,8 @@
 import OpenAI from "openai";
 import { NextRequest, NextResponse } from "next/server";
 import { generateMonster } from "@/lib/mockMonsters";
-import { MonsterData } from "@/lib/types";
-import { findUnsafeGeneratedText, redactKnownIdentifiers, sanitizeInput, safeJsonString } from "@/lib/safety";
+import { parseGeneratedMonster } from "@/lib/generatedMonster";
+import { sanitizeInput, safeJsonString } from "@/lib/safety";
 import { checkRequestGate } from "@/lib/requestGate";
 import { MONSTER_SERVER_TIMEOUT_MS } from "@/lib/timeouts";
 
@@ -41,49 +41,7 @@ RULES:
 Respond with ONLY valid JSON. No markdown, no explanation, no code block:
 {"name":"...","emoji":"...","archetype":"...","appearance":"...","description":"...","personality":"...","crime":"...","toxicSkill":"...","weakness":"...","finalRoast":"...","diagnosis":"...","battleIntro":"...","victoryMessage":"...","taunts":["...","...","..."],"reactions":["...","...","...","..."],"aura":"...","vibe":"...","color":"..."}`;
 
-const VIBES = ["corporate", "family", "dating", "friendship", "school", "online", "general"] as const;
-const COLORS = ["#FF6B6B", "#FFA94D", "#9775FA", "#FF8787", "#66D9E8", "#E599F7", "#FFC078", "#74C0FC"];
 const NO_STORE_HEADERS = { "Cache-Control": "no-store, max-age=0" };
-
-function normalizeMonster(raw: Partial<MonsterData>, fallback: MonsterData, sourceInput: string): MonsterData {
-  const clean = (value: unknown, max = 120) =>
-    typeof value === "string"
-      ? redactKnownIdentifiers(value, sourceInput).replace(/[<>]/g, "").replace(/\s+/g, " ").trim().slice(0, max)
-      : "";
-  const cleanList = (value: unknown, size: number, max = 70) =>
-    Array.isArray(value) ? value.map((item) => clean(item, max)).filter(Boolean).slice(0, size) : [];
-  const taunts = cleanList(raw.taunts, 3, 48);
-  const reactions = cleanList(raw.reactions, 4, 58);
-  const vibe = typeof raw.vibe === "string" && VIBES.includes(raw.vibe as MonsterData["vibe"])
-    ? raw.vibe as MonsterData["vibe"]
-    : fallback.vibe;
-  const emoji = clean(raw.emoji, 8);
-  const safeEmoji = emoji && !/[a-z0-9]/i.test(emoji) ? emoji : fallback.emoji;
-
-  return {
-    ...fallback,
-    name: clean(raw.name, 40) || fallback.name,
-    emoji: safeEmoji,
-    archetype: clean(raw.archetype, 36) || fallback.archetype,
-    appearance: clean(raw.appearance, 120) || fallback.appearance,
-    description: clean(raw.description, 180) || fallback.description,
-    personality: clean(raw.personality, 120) || fallback.personality,
-    crime: clean(raw.crime, 72) || fallback.crime,
-    toxicSkill: clean(raw.toxicSkill, 64) || fallback.toxicSkill,
-    weakness: clean(raw.weakness, 50) || fallback.weakness,
-    finalRoast: clean(raw.finalRoast, 96) || fallback.finalRoast,
-    diagnosis: clean(raw.diagnosis, 96) || fallback.diagnosis,
-    battleIntro: clean(raw.battleIntro, 140) || fallback.battleIntro,
-    victoryMessage: clean(raw.victoryMessage, 140) || fallback.victoryMessage,
-    taunts: taunts.length === 3 ? taunts : fallback.taunts,
-    reactions: reactions.length === 4 ? reactions : fallback.reactions,
-    aura: clean(raw.aura, 42) || fallback.aura,
-    vibe,
-    color: raw.color && COLORS.includes(raw.color) ? raw.color : fallback.color,
-    keywords: [],
-    fallback: false,
-  };
-}
 
 function fallbackResponse(input: string, status = 200) {
   return NextResponse.json(generateMonster(input), { status, headers: NO_STORE_HEADERS });
@@ -157,33 +115,7 @@ export async function POST(req: NextRequest) {
     });
 
     const raw = response.choices[0]?.message?.content ?? "";
-    const monster = normalizeMonster(JSON.parse(raw.trim()), fallback, safeInput.cleaned);
-
-    if (!monster.name || !monster.emoji || !monster.description || monster.taunts.length !== 3) {
-      throw new Error("Incomplete monster data from AI");
-    }
-
-    const unsafeOutput = findUnsafeGeneratedText([
-      monster.name,
-      monster.archetype,
-      monster.appearance,
-      monster.description,
-      monster.personality,
-      monster.crime,
-      monster.toxicSkill,
-      monster.weakness,
-      monster.finalRoast,
-      monster.diagnosis,
-      monster.battleIntro,
-      monster.victoryMessage,
-      monster.aura,
-      ...monster.taunts,
-      ...monster.reactions,
-    ]);
-    if (unsafeOutput) {
-      throw new Error(`unsafe_model_output:${unsafeOutput}`);
-    }
-
+    const monster = parseGeneratedMonster(raw, fallback, safeInput.cleaned);
     return NextResponse.json(monster, { headers: NO_STORE_HEADERS });
   } catch {
     return fallbackResponse(fallbackInput);
